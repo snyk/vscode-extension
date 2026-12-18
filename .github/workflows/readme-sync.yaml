@@ -86,6 +86,14 @@ jobs:
           if not text.strip():
               sys.exit("README content empty after Mintlify markdown cleanup")
 
+          # Markdown exports often keep .md on in-site links; GitHub README
+          # readers should land on the HTML docs pages instead.
+          text = re.sub(
+              r"(\]\(https://docs\.snyk\.io/[^)\s]+)\.md(\))",
+              r"\1\2",
+              text,
+          )
+
           dest.write_text(text, encoding="utf-8")
           PY
           status=$?
@@ -111,9 +119,10 @@ jobs:
               --field branch="$DESTINATION_BRANCH" \
               --field sha="$SHA"
 
-            if [[ ! $(gh pr list --search "$MESSAGE" 2>&1 | grep -e "$MESSAGE";) ]]; then
+            existing_pr=$(gh pr list --head "$DESTINATION_BRANCH" --json number --jq '.[0].number // empty')
+            if [[ -z "$existing_pr" ]]; then
               echo "Creating PR"
-              gh pr create --title="$MESSAGE" --body="Automatic PR controlled by GitHub Action." --head $DESTINATION_BRANCH
+              gh pr create --title="$MESSAGE" --body="Automatic PR controlled by GitHub Action." --head "$DESTINATION_BRANCH"
             fi
             echo "PR exists, pushed changes to it."
           else
