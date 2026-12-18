@@ -28,6 +28,12 @@ jobs:
           sed -i \
               -E 's|(\{%.*%\})||g' \
               ./$DESTINATION_REPOSITORY/$FILE_TO_COMMIT
+          sed -i \
+              -E \
+              -e '1{/^---$/{:frontmatter;N;/\n---$/!bfrontmatter;s/^---\n(.*\n)?title: "([^"]*)"\n(.*\n)?---$/# \2/}}' \
+              -e 's|\]\(/|](https://docs.snyk.io/|g' \
+              -e '/^[[:space:]]*<\/?(Note|Warning|Info|Tip|Tabs|Tab|Frame)([[:space:]][^>]*)?>[[:space:]]*$/d' \
+              ./$DESTINATION_REPOSITORY/$FILE_TO_COMMIT
 
           if [[ $(git -C ./$DESTINATION_REPOSITORY status --porcelain) ]]; then
             echo "Documentation changes detected"
@@ -52,7 +58,7 @@ jobs:
             echo "No documentation changes detected, exiting."
           fi
         env:
-          SOURCE_PATH: ./docs/docs/developer-tools/snyk-ide-plugins-and-extensions/visual-studio-code-extension/README.md
+          SOURCE_PATH: ./docs/developer-tools/integrations/snyk-ide-plugins-and-extensions/visual-studio-code-extension.mdx
           FILE_TO_COMMIT: README.md
           DESTINATION_REPOSITORY: vscode-extension
           DESTINATION_BRANCH: docs/automatic-gitbook-update
