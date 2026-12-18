@@ -11,29 +11,91 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - run: |
+          set -euo pipefail
           gh auth setup-git
           git config --global user.email "noreply@snyk.io"
           git config --global user.name "$GITHUB_ACTOR"
           gh repo clone snyk/$DESTINATION_REPOSITORY $DESTINATION_REPOSITORY -- --depth=1 --quiet
-          gh repo clone snyk/user-docs docs -- --depth=1 --quiet
           git -C ./$DESTINATION_REPOSITORY checkout -B $DESTINATION_BRANCH
 
-          cp $SOURCE_PATH ./$DESTINATION_REPOSITORY/$FILE_TO_COMMIT
-          sed -i \
-              -e "s|../../../.gitbook/assets/|https://github.com/snyk/user-docs/raw/HEAD/docs/.gitbook/assets/|g" \
-              ./$DESTINATION_REPOSITORY/$FILE_TO_COMMIT
-          sed -i \
-              -E "s|\!\\[([[:alnum:][:space:][:punct:]]*)\]\(<([[:alnum:][:punct:]\-\.\/:[:space:]\(\)]+)>\)|<img src=\"\2\" alt=\"\1\" />|g" \
-              ./$DESTINATION_REPOSITORY/$FILE_TO_COMMIT
-          sed -i \
-              -E 's|(\{%.*%\})||g' \
-              ./$DESTINATION_REPOSITORY/$FILE_TO_COMMIT
-          sed -i \
-              -E \
-              -e '1{/^---$/{:frontmatter;N;/\n---$/!bfrontmatter;s/^---\n(.*\n)?title: "([^"]*)"\n(.*\n)?---$/# \2/}}' \
-              -e 's|\]\(/|](https://docs.snyk.io/|g' \
-              -e '/^[[:space:]]*<\/?(Note|Warning|Info|Tip|Tabs|Tab|Frame)([[:space:]][^>]*)?>[[:space:]]*$/d' \
-              ./$DESTINATION_REPOSITORY/$FILE_TO_COMMIT
+          curl -fsSL "$SOURCE_URL" -o /tmp/readme-source.md
+
+          # Mintlify plain-markdown export: drop YAML frontmatter and the leading
+          # Documentation Index blockquote. Links and image URLs are absolute.
+          # Exit 2 = source is still GitBook; skip without touching README.md.
+          set +e
+          python3 - <<'PY'
+          from pathlib import Path
+          import os
+          import re
+          import sys
+
+          source_url = os.environ["SOURCE_URL"]
+          dest = Path(os.environ["DESTINATION_REPOSITORY"]) / os.environ["FILE_TO_COMMIT"]
+          text = Path("/tmp/readme-source.md").read_text(encoding="utf-8")
+
+          if not text.strip():
+              sys.exit(f"empty response from {source_url}")
+
+          stripped = text.lstrip().lower()
+          if stripped.startswith("<!doctype") or stripped.startswith("<html"):
+              sys.exit(f"non-markdown response from {source_url}")
+
+          has_frontmatter = re.match(r"^---\r?\n", text) is not None
+          has_doc_index = re.search(
+              r"^>\s*##\s+Documentation Index\s*$", text, flags=re.MULTILINE
+          ) is not None
+          looks_like_gitbook = (
+              "{% hint" in text
+              or "{% endhint" in text
+              or re.search(r"^#\s+Agent Instructions\s*$", text, flags=re.MULTILINE)
+              is not None
+          )
+
+          # Fail closed until docs.snyk.io serves the Mintlify .md export.
+          if looks_like_gitbook and not (has_frontmatter or has_doc_index):
+              print(
+                  "docs.snyk.io is still serving GitBook markdown; "
+                  "skipping README sync until Mintlify cutover",
+                  file=sys.stderr,
+              )
+              sys.exit(2)
+
+          if not (has_frontmatter or has_doc_index):
+              sys.exit(
+                  "unexpected markdown shape from docs.snyk.io "
+                  "(expected Mintlify frontmatter and/or Documentation Index)"
+              )
+
+          # Remove YAML frontmatter between the first two --- lines, if present.
+          if has_frontmatter:
+              match = re.match(r"^---\r?\n.*?\r?\n---\r?\n?", text, flags=re.DOTALL)
+              if match:
+                  text = text[match.end() :]
+
+          text = text.lstrip("\r\n")
+          lines = text.splitlines(keepends=True)
+          if lines and re.match(r"^>\s*##\s+Documentation Index\s*$", lines[0]):
+              i = 0
+              while i < len(lines) and lines[i].startswith(">"):
+                  i += 1
+              while i < len(lines) and lines[i].strip() == "":
+                  i += 1
+              text = "".join(lines[i:])
+
+          if not text.strip():
+              sys.exit("README content empty after Mintlify markdown cleanup")
+
+          dest.write_text(text, encoding="utf-8")
+          PY
+          status=$?
+          set -e
+          if [[ $status -eq 2 ]]; then
+            echo "Skipping README sync until docs.snyk.io serves Mintlify markdown."
+            exit 0
+          elif [[ $status -ne 0 ]]; then
+            exit $status
+          fi
 
           if [[ $(git -C ./$DESTINATION_REPOSITORY status --porcelain) ]]; then
             echo "Documentation changes detected"
@@ -58,9 +120,9 @@ jobs:
             echo "No documentation changes detected, exiting."
           fi
         env:
-          SOURCE_PATH: ./docs/developer-tools/integrations/snyk-ide-plugins-and-extensions/visual-studio-code-extension.mdx
+          SOURCE_URL: https://docs.snyk.io/developer-tools/integrations/snyk-ide-plugins-and-extensions/visual-studio-code-extension.md
           FILE_TO_COMMIT: README.md
           DESTINATION_REPOSITORY: vscode-extension
           DESTINATION_BRANCH: docs/automatic-gitbook-update
-          MESSAGE: 'docs: synchronizing README from snyk/user-docs'
+          MESSAGE: 'docs: synchronizing README from docs.snyk.io'
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
